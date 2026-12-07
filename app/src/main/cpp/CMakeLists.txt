@@ -31,8 +31,15 @@ if(NOT EXISTS "${LLAMA_CPP_DIR}/include/llama.h")
 endif()
 add_subdirectory("${LLAMA_CPP_DIR}" ${CMAKE_BINARY_DIR}/llama-build EXCLUDE_FROM_ALL)
 
-add_library(mipulse SHARED llama_jni.cpp)
-target_link_libraries(mipulse PRIVATE llama android log)
+set(JJ "${LLAMA_CPP_DIR}/common")
+if(NOT EXISTS "${JJ}/jinja/parser.cpp")
+    message(FATAL_ERROR "Missing pinned Jinja sources. Run: python tools/fetch_llama.py")
+endif()
+add_library(mipulse SHARED llama_jni.cpp
+    ${JJ}/jinja/lexer.cpp ${JJ}/jinja/parser.cpp ${JJ}/jinja/runtime.cpp
+    ${JJ}/jinja/value.cpp ${JJ}/jinja/string.cpp ${JJ}/unicode.cpp ${JJ}/json.cpp)
+target_include_directories(mipulse PRIVATE "${JJ}")
+target_link_libraries(mipulse PRIVATE llama vendor::nlohmann android log)
 
 target_compile_options(mipulse PRIVATE -O3 -fvisibility=hidden -fexceptions -frtti)
 set_target_properties(mipulse PROPERTIES

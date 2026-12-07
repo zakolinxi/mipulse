@@ -103,6 +103,9 @@ fun TuningScreen(vm: AppViewModel) {
                 SliderRow("温度 ×100", (p.temperature * 100).toInt(), 10..120, 5) {
                     vm.updatePrefs { s -> s.copy(temperature = it / 100f) }
                 }
+                SwitchRow("允许模型思考", "默认关闭；支持切换的模型从下一条消息生效。只显示最终回答，JSON 模式始终请求关闭思考。", p.thinkingEnabled) {
+                    vm.updatePrefs { s -> s.copy(thinkingEnabled = it) }
+                }
                 SwitchRow("JSON 约束输出", "挂 GBNF 语法，模型无法输出多余解释，输出长度直接下降", p.jsonMode) {
                     vm.updatePrefs { s -> s.copy(jsonMode = it) }
                 }

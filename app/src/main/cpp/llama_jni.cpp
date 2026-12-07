@@ -17,6 +17,7 @@
 
 #include "llama.h"
 #include "stream_utf8.h"
+#include "thinking_template.h"
 
 #define TAG "MiPulseNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -40,6 +41,7 @@ struct ModelBox {
     llama_model * model = nullptr;
     const llama_vocab * vocab = nullptr;
     std::string desc;
+    std::unique_ptr<ThinkingTemplate> thinkingTemplate;
     int n_ctx_train = 0;
     int n_layer = 0;
     // 纯注意力结构才能按区间裁剪 KV；混合/循环模型只能整体重置
@@ -88,7 +90,13 @@ jstring newString(JNIEnv *env, std::string_view s) {
     return env->NewString(out.empty() ? reinterpret_cast<const jchar*>(u"") : out.data(), out.size());
 }
 std::string pieceText(const llama_vocab *v, llama_token t) {
+    // Some tokenizers mark these delimiters CONTROL: with special=false
+    // their pieces are empty and the next layer would see only the private text.
     char small[128]; int k = llama_token_to_piece(v,t,small,sizeof(small),0,false);
+    if (k == 0) {
+        const char *name = llama_vocab_get_text(v,t);
+        if (name && (!strcmp(name,"<think>") || !strcmp(name,"</think>"))) return name;
+    }
     if (k >= 0) return std::string(small, k);
     std::string result(-k, '\0');
     k = llama_token_to_piece(v,t,result.data(),result.size(),0,false);
@@ -396,7 +404,7 @@ Java_com_mipulse_ai_engine_LlamaBridge_nativeDetokenize(
 
 JNIEXPORT jstring JNICALL
 Java_com_mipulse_ai_engine_LlamaBridge_nativeApplyChatTemplate(
-        JNIEnv * env, jobject, jlong h, jobjectArray roles, jobjectArray contents, jboolean addAss) {
+        JNIEnv * env, jobject, jlong h, jobjectArray roles, jobjectArray contents, jboolean addAss, jboolean thinking) {
     auto * s = asSession(h);
     if (!s) return env->NewStringUTF("");
     jsize n = env->GetArrayLength(roles);
@@ -414,6 +422,23 @@ Java_com_mipulse_ai_engine_LlamaBridge_nativeApplyChatTemplate(
     }
 
     const char * tmpl = llama_model_chat_template(s->box->model, nullptr);
+    if (tmpl && (strstr(tmpl,"enable_thinking") || strstr(tmpl,"<think>"))) {
+        try {
+            if (!s->box->thinkingTemplate) s->box->thinkingTemplate = std::make_unique<ThinkingTemplate>(tmpl);
+            const auto *v = s->box->vocab;
+            auto special = [v](llama_token id) -> std::string {
+                const char *p = id == LLAMA_TOKEN_NULL ? nullptr : llama_vocab_get_text(v,id);
+                return p ? p : "";
+            };
+            auto text = s->box->thinkingTemplate->render(rs,cs,addAss,thinking,
+                special(llama_vocab_bos(v)),special(llama_vocab_eos(v)));
+            return newString(env,text);
+        } catch (const std::exception &) {
+            LOGE("Cannot render reasoning template");
+            env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Cannot render this model's reasoning template");
+            return nullptr;
+        }
+    }
     int32_t need = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), addAss, nullptr, 0);
     if (need <= 0) {
         std::string manual;

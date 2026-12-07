@@ -13,8 +13,12 @@ DEST = ROOT / "BUILD" / "src"
 
 def install():
     DEST.parent.mkdir(exist_ok=True)
-    if DEST.exists():
-        raise SystemExit(f"{DEST} already exists; leaving the existing dependency untouched.")
+    upgrading = DEST.exists()
+    if (DEST / "common/jinja/parser.cpp").is_file():
+        print("Native sources already present; leaving the existing dependency untouched.")
+        return
+    if upgrading and ((DEST / "common").exists() or not (DEST / "include/llama.h").is_file()):
+        raise SystemExit(f"Unexpected existing sources at {DEST}; refusing to overwrite.")
     with tempfile.TemporaryDirectory(dir=DEST.parent) as work:
         archive = Path(work) / "source.tar.gz"
         with urllib.request.urlopen(f"https://codeload.github.com/ggml-org/llama.cpp/tar.gz/{REV}", timeout=120) as src, archive.open("wb") as dst:
@@ -25,7 +29,7 @@ def install():
             # Exclude the upstream web UI (very long paths on Windows), tools,
             # fixtures and unrelated backends' sample apps. No links are needed.
             source = Path(work) / "src"
-            include = {"ggml", "include", "cmake", "src", "vendor", "licenses", "CMakeLists.txt", "LICENSE"}
+            include = {"common", "ggml", "include", "cmake", "src", "vendor", "licenses", "CMakeLists.txt", "LICENSE"}
             for entry in tar:
                 parts = PurePosixPath(entry.name).parts
                 if len(parts) < 2 or parts[0] != "llama.cpp-" + REV or parts[1] not in include:
@@ -35,7 +39,12 @@ def install():
                     tar.extract(member, source, filter="data")
         if not (source / "include" / "llama.h").is_file():
             raise RuntimeError("Missing llama.h in upstream archive")
-        source.rename(DEST)
+        if upgrading:
+            if (DEST / "include/llama.h").read_bytes() != (source / "include/llama.h").read_bytes():
+                raise RuntimeError("Existing backend does not match the pinned headers")
+            (source / "common").rename(DEST / "common")
+        else:
+            source.rename(DEST)
     print(f"Installed llama.cpp {REV} into {DEST}")
 
 

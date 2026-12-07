@@ -18,6 +18,12 @@ jobs:
         run: c++ -std=c++17 tests/stream_utf8_test.cpp -o "$RUNNER_TEMP/stream-test" && "$RUNNER_TEMP/stream-test"
       - name: Prepare pinned native source
         run: python tools/fetch_llama.py
+      - name: Test native thinking-mode switch
+        run: |
+          j=BUILD/src/common
+          c++ -std=c++17 -I"$j" -IBUILD/src/ggml/include -IBUILD/src/vendor tests/thinking_template_test.cpp \
+            "$j"/jinja/{lexer,parser,runtime,string,value}.cpp "$j"/{unicode,json}.cpp -o "$RUNNER_TEMP/template-test"
+          "$RUNNER_TEMP/template-test"
       - name: Install Android SDK components
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.0.13004108' 'cmake;3.22.1'
       - name: JVM regressions and arm64 APK

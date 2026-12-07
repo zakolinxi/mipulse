@@ -323,7 +323,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if(!GenerationService.start(appContext)) toast("未能启动前台服务，请保持应用在前台")
                 val hot=p.thermalGuard && SocProfiler.thermalStatus(appContext)>=android.os.PowerManager.THERMAL_STATUS_SEVERE
                 val prepared=engine.prepare(p.systemPrompt,session.msgs.map { ChatMsg(it.role,it.content,ts=it.ts) },input,
-                    p.jsonMode,p.fixedBudget,p.outputCap,p.temperature,hot)
+                    p.jsonMode,p.fixedBudget,p.outputCap,p.temperature,hot,p.thinkingEnabled)
                 val plan=prepared.plan; val out=prepared.output
                 accepted(); append(session.id,"user",input)
                 _planInfo.value=PlanInfo(out.intent.zh,out.maxTokens,plan.promptTokens,plan.budget,plan.strategies,

@@ -46,7 +46,7 @@ object LlamaBridge {
     external fun nativeTokenCount(s: Long, text: String, addSpecial: Boolean): Int
     external fun nativeDetokenize(s: Long, ids: IntArray): String
     external fun nativeApplyChatTemplate(
-        s: Long, roles: Array<String>, contents: Array<String>, addAss: Boolean
+        s: Long, roles: Array<String>, contents: Array<String>, addAss: Boolean, thinking: Boolean
     ): String
 
     external fun nativeEvalPrompt(s: Long, ids: IntArray): Int

@@ -136,24 +136,35 @@ class InferenceEngine(private val appContext: Context) {
         if (_state.value !is EngineState.Error) _state.value = EngineState.Idle
     }
 
-    private fun encodeMessages(messages: List<ChatMsg>): String {
+    private fun encodeMessages(messages: List<ChatMsg>, thinking: Boolean): String {
         val roles = messages.map { it.role }.toTypedArray()
         val contents = messages.map { it.content }.toTypedArray()
-        return LlamaBridge.nativeApplyChatTemplate(sessionHandle, roles, contents, true)
+        return LlamaBridge.nativeApplyChatTemplate(sessionHandle, roles, contents, true, thinking)
     }
 
-    data class Prepared(val plan: ContextPlan, val output: OutputPlan, val ids: IntArray, val modelInstance: String)
+    data class Prepared(val plan: ContextPlan, val output: OutputPlan, val ids: IntArray, val modelInstance: String, val startsInThought: Boolean)
     suspend fun prepare(system: String, history: List<ChatMsg>, input: String, json: Boolean, fixed: Boolean,
-                        cap: Int, temp: Float, hot: Boolean): Prepared = withContext(worker) {
+                        cap: Int, temp: Float, hot: Boolean, thinking: Boolean): Prepared = withContext(worker) {
         check(sessionHandle != 0L) { "未加载模型" }
-        fun ids(msgs: List<ChatMsg>) = LlamaBridge.nativeTokenize(sessionHandle,encodeMessages(msgs),false)
+        var startsInThought = false
+        fun ids(msgs: List<ChatMsg>): IntArray {
+            val rendered = encodeMessages(msgs, thinking && !json)
+            startsInThought = AnswerStream.startsInThought(rendered)
+            // A fixed reasoning-only template can prefill an opener even when disabled.
+            // JSON grammar starts at byte zero, so put it in the final-answer channel first.
+            val prompt = if (json && startsInThought) {
+                startsInThought = false
+                rendered + "\n</think>\n\n"
+            } else rendered
+            return LlamaBridge.nativeTokenize(sessionHandle,prompt,false)
+        }
         val minimal = ids(listOf(ChatMsg("system",system),ChatMsg("user",input))).size
         val output = TokenScheduler(counter).plan(input,json,if(fixed) BudgetMode.FIXED else BudgetMode.AUTO,
             cap,nCtxActual-minimal,temp).let { if(hot) it.copy(maxTokens=maxOf(1,(it.maxTokens*.6).toInt())) else it }
         var finalIds = IntArray(0)
         val plan = ContextEngine(counter,nCtxActual) { msgs -> ids(msgs).also { finalIds=it }.size }
             .plan(system,history,input,output.maxTokens)
-        Prepared(plan,output,finalIds,cacheNamespace)
+        Prepared(plan,output,finalIds,cacheNamespace,startsInThought)
     }
 
     suspend fun generate(turn: Prepared, config: EngineConfig, started: Long, onToken: (String) -> Unit): GenResult = withContext(worker) {
@@ -169,15 +180,19 @@ class InferenceEngine(private val appContext: Context) {
             lookupMaxN = config.lookupMaxN
         ).toNative()
 
+        val answer = AnswerStream(turn.startsInThought, json = output.grammar != null)
         val sb = StringBuilder()
         var stats = GenStats(0.0, 0.0, ids.size, 0, 0, LlamaBridge.REASON_ERROR)
 
         val sink = object : LlamaBridge.TokenSink {
             override fun onPiece(text: String): Boolean {
                 if (cancelled.get()) return false
-                if (firstMs.isNaN()) firstMs=(System.nanoTime()-started)/1e6
-                sb.append(text)
-                onToken(text)
+                val visible = answer.accept(text)
+                if (visible.isNotEmpty()) {
+                    if (firstMs.isNaN() && visible.isNotBlank()) firstMs=(System.nanoTime()-started)/1e6
+                    sb.append(visible)
+                    onToken(visible)
+                }
                 return true
             }
 
@@ -204,8 +219,12 @@ class InferenceEngine(private val appContext: Context) {
         }
         try { LlamaBridge.nativeGenerate(sessionHandle,ids,cfg,output.grammar,output.stopStrings.toTypedArray(),sink) }
         finally { synchronized(handleLock) { activeGeneration=0L } }
+        answer.finish()
         _lastStats.value = stats
         check(stats.reason != LlamaBridge.REASON_ERROR) { "推理失败，未保存不完整的回答" }
+        if (stats.reason != LlamaBridge.REASON_CANCEL && answer.sawThought && sb.isBlank()) {
+            error("模型未给出最终回答，思考内容未显示或保存。请增加输出预算或更换模型。")
+        }
         if (output.grammar != null) {
             if (stats.reason == LlamaBridge.REASON_CANCEL) throw CancellationException("JSON 生成已取消")
             val valid = runCatching { Json.parseToJsonElement(sb.toString()) is JsonObject }.getOrDefault(false)

@@ -29,6 +29,7 @@ data class Prefs(
     val lookupDecoding: Boolean = false,
     val lookupMaxN: Int = 8,
     val jsonMode: Boolean = false,
+    val thinkingEnabled: Boolean = false,
     val systemPrompt: String = DEFAULT_SYSTEM,
     val thermalGuard: Boolean = true,
     val keepScreenOn: Boolean = true
@@ -55,13 +56,14 @@ class SettingsStore(private val context: Context) {
         val fixed = booleanPreferencesKey("fixed_budget")
         val lookup = booleanPreferencesKey("lookup")
         val lookupN = intPreferencesKey("lookup_n")
+        val thinking = booleanPreferencesKey("thinking_enabled")
         val json = booleanPreferencesKey("json_mode")
         val sys = stringPreferencesKey("system_prompt")
         val thermal = booleanPreferencesKey("thermal_guard")
         val keepOn = booleanPreferencesKey("keep_screen")
     }
 
-    val flow: Flow<Prefs> = context.ds.data.map { p ->
+    private fun decode(p: androidx.datastore.preferences.core.Preferences): Prefs =
         Prefs(
             modelPath = p[K.modelPath] ?: "",
             nCtx = p[K.nCtx] ?: 4096,
@@ -75,18 +77,20 @@ class SettingsStore(private val context: Context) {
             fixedBudget = p[K.fixed] ?: false,
             lookupDecoding = p[K.lookup] ?: false,
             lookupMaxN = p[K.lookupN] ?: 8,
+            thinkingEnabled = p[K.thinking] ?: false,
             jsonMode = p[K.json] ?: false,
             systemPrompt = p[K.sys] ?: Prefs.DEFAULT_SYSTEM,
             thermalGuard = p[K.thermal] ?: true,
             keepScreenOn = p[K.keepOn] ?: true
         )
-    }
+
+    val flow: Flow<Prefs> = context.ds.data.map(::decode)
 
     suspend fun current(): Prefs = flow.first()
 
     suspend fun update(transform: (Prefs) -> Prefs) {
-        val next = transform(current())
         context.ds.edit { p ->
+            val next = transform(decode(p))
             p[K.modelPath] = next.modelPath
             p[K.nCtx] = next.nCtx
             p[K.threads] = next.threads
@@ -99,6 +103,7 @@ class SettingsStore(private val context: Context) {
             p[K.fixed] = next.fixedBudget
             p[K.lookup] = next.lookupDecoding
             p[K.lookupN] = next.lookupMaxN
+            p[K.thinking] = next.thinkingEnabled
             p[K.json] = next.jsonMode
             p[K.sys] = next.systemPrompt
             p[K.thermal] = next.thermalGuard

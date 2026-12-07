@@ -1,6 +1,7 @@
 package com.mipulse.ai.data
 
 import android.content.Context
+import com.mipulse.ai.engine.AnswerStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -34,7 +35,14 @@ class ChatStore(private val context: Context) {
     suspend fun load(): List<Session> = withContext(Dispatchers.IO) {
         val raw = try { disk.openRead().bufferedReader().use { it.readText() } }
         catch (e: java.io.FileNotFoundException) { if (!file.exists()) return@withContext emptyList() else throw e }
-        try { json.decodeFromString<SessionsFile>(raw).sessions }
+        try {
+            json.decodeFromString<SessionsFile>(raw).sessions.map { session ->
+                session.copy(msgs = session.msgs.mapNotNull { msg ->
+                    if (msg.role != "assistant") msg else AnswerStream.cleanLegacy(msg.content)
+                        .takeUnless { it.isBlank() }?.let { msg.copy(content = it) }
+                })
+            }
+        }
         catch (e: kotlinx.serialization.SerializationException) {
             val backup=File(file.parentFile,"sessions-damaged-${System.currentTimeMillis()}.json")
             java.nio.file.Files.move(file.toPath(),backup.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE)
