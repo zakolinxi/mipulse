@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 sealed interface EngineState {
     data object Idle : EngineState
     data class Loading(val msg: String) : EngineState
-    data class Ready(val desc: String, val nCtx: Int, val threads: Int) : EngineState
+    data class Ready(val desc: String, val nCtx: Int, val threads: Int, val requestedCtx: Int, val trainCtx: Int, val limit: String) : EngineState
     data class Error(val msg: String) : EngineState
 }
 
@@ -84,20 +84,20 @@ class InferenceEngine(private val appContext: Context) {
             val file = File(path)
             require(file.exists() && file.length() > 0) { "模型文件不存在：$path" }
 
+            val am = appContext.getSystemService(android.app.ActivityManager::class.java)
+            fun memory() = android.app.ActivityManager.MemoryInfo().also(am::getMemoryInfo)
+            val before = memory()
             val t0 = System.currentTimeMillis()
             modelHandle = LlamaBridge.nativeLoadModel(path, 0, cfg.mmap, cfg.mlock)
             check(modelHandle != 0L) { "权重加载失败（格式不受支持或内存不足）" }
 
             val trainCtx = LlamaBridge.nativeModelCtxTrain(modelHandle)
-            val requested = if (trainCtx > 0) minOf(cfg.nCtx, trainCtx) else cfg.nCtx
-            val mem = android.app.ActivityManager.MemoryInfo().also {
-                appContext.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it)
-            }
+            val after = memory()
             val q8 = cfg.kvQ8 && cfg.flashAttn
-            val bytesPerTok = LlamaBridge.nativeKvBytesPerToken(modelHandle,q8)
-            val usable = (mem.availMem - mem.threshold - 256L*1024*1024 - if (cfg.mmap) file.length() else 0L).coerceAtLeast(0)
-            val byMemory = (usable / bytesPerTok).coerceIn(512L,Int.MAX_VALUE.toLong()).toInt()
-            var ctxSize = minOf(requested,byMemory).let { if(it >= 512) it/256*256 else it }
+            val capacity = ContextCapacity.plan(cfg.nCtx, trainCtx, before.availMem, after.availMem,
+                LlamaBridge.nativeModelBytes(modelHandle), maxOf(before.threshold,after.threshold),
+                LlamaBridge.nativeKvBytesPerToken(modelHandle,q8))
+            var ctxSize = capacity.candidate
             modelDesc = LlamaBridge.nativeModelDesc(modelHandle)
 
             _state.value = EngineState.Loading("创建推理上下文 $ctxSize …")
@@ -111,10 +111,11 @@ class InferenceEngine(private val appContext: Context) {
             cacheNamespace = java.util.UUID.randomUUID().toString() // only the same live weights/config can restore
             check(sessionHandle != 0L) { "上下文创建失败（n_ctx=$ctxSize 可能超出可用内存）" }
 
-            nCtxActual = ctxSize
+            nCtxActual = minOf(ctxSize,LlamaBridge.nativeSessionCapacity(sessionHandle))
             loadedPath = path
             counter = TokenCounter { text -> counts.get(text) ?: LlamaBridge.nativeTokenCount(sessionHandle,text,false).also { if (text.length <= 8192) counts.put(text,it) } }
-            _state.value = EngineState.Ready(modelDesc, ctxSize, cfg.threads)
+            _state.value = EngineState.Ready(modelDesc, nCtxActual, cfg.threads, cfg.nCtx, trainCtx,
+                if (ctxSize < capacity.candidate) "内存分配回退" else capacity.reason)
             android.util.Log.i("MiPulse", "model ready in ${System.currentTimeMillis() - t0}ms: $modelDesc")
             Unit
         }.onFailure { e ->
@@ -147,7 +148,10 @@ class InferenceEngine(private val appContext: Context) {
                         cap: Int, temp: Float, hot: Boolean, thinking: Boolean): Prepared = withContext(worker) {
         check(sessionHandle != 0L) { "未加载模型" }
         var startsInThought = false
+        var lastMessages: List<ChatMsg>? = null
+        var lastIds = IntArray(0)
         fun ids(msgs: List<ChatMsg>): IntArray {
+            if (msgs == lastMessages) return lastIds
             val rendered = encodeMessages(msgs, thinking && !json)
             startsInThought = AnswerStream.startsInThought(rendered)
             // A fixed reasoning-only template can prefill an opener even when disabled.
@@ -156,18 +160,21 @@ class InferenceEngine(private val appContext: Context) {
                 startsInThought = false
                 rendered + "\n</think>\n\n"
             } else rendered
-            return LlamaBridge.nativeTokenize(sessionHandle,prompt,false)
+            lastIds = LlamaBridge.nativeTokenize(sessionHandle,prompt,false)
+            lastMessages = msgs
+            return lastIds
         }
         val minimal = ids(listOf(ChatMsg("system",system),ChatMsg("user",input))).size
         val output = TokenScheduler(counter).plan(input,json,if(fixed) BudgetMode.FIXED else BudgetMode.AUTO,
             cap,nCtxActual-minimal,temp).let { if(hot) it.copy(maxTokens=maxOf(1,(it.maxTokens*.6).toInt())) else it }
-        var finalIds = IntArray(0)
-        val plan = ContextEngine(counter,nCtxActual) { msgs -> ids(msgs).also { finalIds=it }.size }
+        val plan = ContextEngine(counter,nCtxActual) { msgs -> ids(msgs).size }
             .plan(system,history,input,output.maxTokens)
-        Prepared(plan,output,finalIds,cacheNamespace,startsInThought)
+        val chosen = ids(plan.messages)
+        check(chosen.size == plan.promptTokens) { "上下文计数与实际模板不一致" }
+        Prepared(plan,output,chosen,cacheNamespace,startsInThought)
     }
 
-    suspend fun generate(turn: Prepared, config: EngineConfig, started: Long, onToken: (String) -> Unit): GenResult = withContext(worker) {
+    suspend fun generate(turn: Prepared, config: EngineConfig, started: Long, onStage: (String) -> Unit, onText: (String) -> Unit): GenResult = withContext(worker) {
         check(turn.modelInstance == cacheNamespace && sessionHandle != 0L) { "模型已切换，请重试" }
         val output = turn.output
         val ids = turn.ids
@@ -181,7 +188,8 @@ class InferenceEngine(private val appContext: Context) {
         ).toNative()
 
         val answer = AnswerStream(turn.startsInThought, json = output.grammar != null)
-        val sb = StringBuilder()
+        val live = LiveAnswer(publish=onText)
+        var reportedThought = false
         var stats = GenStats(0.0, 0.0, ids.size, 0, 0, LlamaBridge.REASON_ERROR)
 
         val sink = object : LlamaBridge.TokenSink {
@@ -190,14 +198,15 @@ class InferenceEngine(private val appContext: Context) {
                 val visible = answer.accept(text)
                 if (visible.isNotEmpty()) {
                     if (firstMs.isNaN() && visible.isNotBlank()) firstMs=(System.nanoTime()-started)/1e6
-                    sb.append(visible)
-                    onToken(visible)
+                    live.append(visible)
+                } else if (!reportedThought && answer.sawThought && live.length == 0) {
+                    reportedThought = true; onStage("模型正在思考，等待正文…")
                 }
                 return true
             }
 
             override fun onPhase(phase: Int, info: String) {
-                // 解码阶段开始，prefill 已完成
+                if (phase == 1) onStage("正在生成回答…")
             }
 
             override fun onDone(s: DoubleArray, reason: Int) {
@@ -220,18 +229,19 @@ class InferenceEngine(private val appContext: Context) {
         try { LlamaBridge.nativeGenerate(sessionHandle,ids,cfg,output.grammar,output.stopStrings.toTypedArray(),sink) }
         finally { synchronized(handleLock) { activeGeneration=0L } }
         answer.finish()
+        val finalText = live.finish().trim()
         _lastStats.value = stats
         check(stats.reason != LlamaBridge.REASON_ERROR) { "推理失败，未保存不完整的回答" }
-        if (stats.reason != LlamaBridge.REASON_CANCEL && answer.sawThought && sb.isBlank()) {
+        if (stats.reason != LlamaBridge.REASON_CANCEL && answer.sawThought && finalText.isBlank()) {
             error("模型未给出最终回答，思考内容未显示或保存。请增加输出预算或更换模型。")
         }
         if (output.grammar != null) {
             if (stats.reason == LlamaBridge.REASON_CANCEL) throw CancellationException("JSON 生成已取消")
-            val valid = runCatching { Json.parseToJsonElement(sb.toString()) is JsonObject }.getOrDefault(false)
+            val valid = runCatching { Json.parseToJsonElement(finalText) is JsonObject }.getOrDefault(false)
             check(valid) { "JSON 不完整：请增大输出预算后重试，未保存为成功回答" }
         }
         GenResult(
-            text = sb.toString().trim(),
+            text = finalText,
             stats = stats,
             cancelled = stats.reason == LlamaBridge.REASON_CANCEL
         )

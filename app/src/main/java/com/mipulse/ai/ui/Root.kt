@@ -1,5 +1,10 @@
 package com.mipulse.ai.ui
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -52,11 +57,12 @@ fun Root(vm: AppViewModel) {
         Tab("诊断", Icons.Filled.Speed)
     )
 
+    val chatIme = tab == 0 && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
         containerColor = Bg,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar(containerColor = Surface1) {
+            if (!chatIme) NavigationBar(containerColor = Surface1) {
                 tabs.forEachIndexed { i, t ->
                     NavigationBarItem(
                         selected = tab == i,
@@ -75,9 +81,9 @@ fun Root(vm: AppViewModel) {
             }
         }
     ) { inner ->
-        Box(Modifier.fillMaxSize().padding(inner)) {
+        Box(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner).then(if(tab==0) Modifier.imePadding() else Modifier)) {
             when (tab) {
-                0 -> ChatScreen(vm, onOpenModels = { tab = 1 })
+                0 -> ChatScreen(vm, imeVisible=chatIme, onOpenModels = { tab = 1 })
                 1 -> ModelsScreen(vm)
                 2 -> TuningScreen(vm)
                 else -> DiagScreen(vm)

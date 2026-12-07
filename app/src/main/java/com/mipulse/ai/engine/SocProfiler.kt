@@ -43,7 +43,7 @@ data class SocProfile(
     /** KV 与计算缓冲都要落在物理内存里，按可用 RAM 反推安全上下文。 */
     // Conservative initial preference only. Actual model geometry and available
     // memory are checked again immediately before allocating the KV cache.
-    fun recommendedCtx(): Int = when { ramMb >= 11 * 1024 -> 8192; ramMb >= 7 * 1024 -> 4096; else -> 2048 }
+    fun recommendedCtx(): Int = when { ramMb >= 15 * 1024 -> 32768; ramMb >= 11 * 1024 -> 16384; ramMb >= 7 * 1024 -> 8192; else -> 4096 }
 
     fun summary(): String = buildString {
         append(socModel)

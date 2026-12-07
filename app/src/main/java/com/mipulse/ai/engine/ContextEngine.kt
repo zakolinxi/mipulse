@@ -83,11 +83,11 @@ class ContextEngine(
         while (start > 0) {
             val (u,a) = pairs[start-1]
             val cost = counter.count(u.content) + counter.count(a.content) + 8
-            if (used + cost > room * 0.65) break
+            if (used + cost > room - minOf(768, (room * .15).toInt())) break
             used += cost; start--
         }
         val older = pairs.take(start).flatMap { listOf(it.first,it.second) }
-        var summary = if (room >= 64) summarize(older,(room * .25).toInt()) else ""
+        var summary = if (room >= 64) summarize(older,minOf(512,(room * .12).toInt())) else ""
         val candidate = older.filter { it.content.length in 24..600 }.maxByOrNull { overlap(it.content,userInput) }
         var anchor = candidate?.takeIf { overlap(it.content,userInput) >= .16f }?.let { "${it.role}: ${it.content.take(320)}" }.orEmpty()
         while (true) {

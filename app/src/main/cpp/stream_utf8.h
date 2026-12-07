@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wire {
 // Consume one Unicode scalar; 0 = incomplete, invalid sequences consume one replacement.
@@ -22,6 +23,17 @@ inline size_t read(std::string_view s, uint32_t &v) {
     }
     if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return 1;
     v = cp; return n;
+}
+// Only hold a suffix that can actually become a stop marker on the next token.
+inline size_t possibleStopSuffix(std::string_view text, const std::vector<std::string> &stops) {
+    size_t hold = 0;
+    for (const auto &stop : stops) {
+        if (stop.empty()) continue;
+        for (size_t n = std::min(text.size(),stop.size()-1); n > hold; --n) {
+            if (text.compare(text.size()-n,n,stop,0,n)==0) { hold=n; break; }
+        }
+    }
+    return hold;
 }
 inline size_t releasePrefix(std::string_view s, size_t hold) {
     const size_t limit = s.size() - std::min(hold, s.size());

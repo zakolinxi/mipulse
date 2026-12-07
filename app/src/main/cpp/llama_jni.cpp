@@ -274,6 +274,11 @@ Java_com_mipulse_ai_engine_LlamaBridge_nativeModelDesc(JNIEnv * env, jobject, jl
     return newString(env, box ? box->desc : std::string());
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_mipulse_ai_engine_LlamaBridge_nativeModelBytes(JNIEnv *, jobject, jlong h) {
+    return static_cast<jlong>(llama_model_size(asModel(h)->model));
+}
+
 JNIEXPORT jint JNICALL
 Java_com_mipulse_ai_engine_LlamaBridge_nativeModelCtxTrain(JNIEnv *, jobject, jlong h) {
     auto * box = asModel(h);
@@ -355,6 +360,11 @@ Java_com_mipulse_ai_engine_LlamaBridge_nativeResetSession(JNIEnv *, jobject, jlo
     s->n_past = 0;
     s->hist.clear();
     s->cancel.store(false);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_mipulse_ai_engine_LlamaBridge_nativeSessionCapacity(JNIEnv *, jobject, jlong h) {
+    return (jint)llama_n_ctx_seq(asSession(h)->ctx);
 }
 
 JNIEXPORT jint JNICALL
@@ -496,13 +506,12 @@ Java_com_mipulse_ai_engine_LlamaBridge_nativeGenerate(
     const int lookupN  = (int) C(C_LOOKUPN, 8);
 
     std::vector<std::string> stopList;
-    size_t maxStopLen = 0;
     if (stops) {
         jsize sn = env->GetArrayLength(stops);
         for (jsize i = 0; i < sn; ++i) {
             auto js = (jstring) env->GetObjectArrayElement(stops, i);
             const char * c = env->GetStringUTFChars(js, nullptr);
-            if (c && *c) { stopList.emplace_back(c); maxStopLen = std::max(maxStopLen, stopList.back().size()); }
+            if (c && *c) { stopList.emplace_back(c); }
             env->ReleaseStringUTFChars(js, c);
             env->DeleteLocalRef(js);
         }
@@ -592,7 +601,7 @@ Java_com_mipulse_ai_engine_LlamaBridge_nativeGenerate(
     int nGen = 0;
     int reason = REASON_MAX;
     auto flushBytes = [&](bool force) -> int {
-        size_t n = force ? raw.size() : wire::releasePrefix(raw, maxStopLen ? maxStopLen-1 : 0);
+        size_t n = force ? raw.size() : wire::releasePrefix(raw, wire::possibleStopSuffix(raw, stopList));
         if (n == 0) return 0;
         bool keep = sink.piece(raw.substr(0,n)); raw.erase(0,n);
         return keep ? 0 : 1;

@@ -93,6 +93,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _currentId = MutableStateFlow<String?>(null)
     val currentId: StateFlow<String?> = _currentId
 
+    private val _generationStage = MutableStateFlow("")
+    val generationStage: StateFlow<String> = _generationStage
     private val _streaming = MutableStateFlow("")
     val streaming: StateFlow<String> = _streaming
 
@@ -134,12 +136,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _currentId.value = _sessions.value.firstOrNull()?.id
 
             // 首次进入：线程数与上下文按芯片画像给一组默认值
-            val cur = settingsStore.current()
-            if (cur.modelPath.isEmpty() && cur.threads == Prefs().threads) {
-                settingsStore.update {
-                    it.copy(nCtx = soc.recommendedCtx(), threads = soc.decodeThreads, batchThreads = soc.batchThreads)
-                }
-            }
+            settingsStore.initializeDeviceDefaults(soc.recommendedCtx(), soc.decodeThreads, soc.batchThreads)
 
             val auto = settingsStore.current().modelPath.ifEmpty {
                 _localModels.value.firstOrNull { it.ready }?.path ?: ""
@@ -184,7 +181,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadModel(path: String, quiet: Boolean = false) {
         exclusive {
-            val cfg = prefs.value.toEngine()
+            val cfg = settingsStore.current().toEngine()
             val r = engine.loadModel(path, cfg)
             r.onSuccess {
                 settingsStore.update { it.copy(modelPath = path) }
@@ -317,6 +314,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val session=currentSession ?: return
         val p=prefs.value; val started=System.nanoTime()
         exclusive {
+            _generationStage.value="正在整理上下文…"
             _generating.value=true; _streaming.value=""; _planInfo.value=null
             engine.beginTurn()
             try {
@@ -329,8 +327,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _planInfo.value=PlanInfo(out.intent.zh,out.maxTokens,plan.promptTokens,plan.budget,plan.strategies,
                     plan.summaryText,plan.anchorText,out.rationale,hot)
                 persist()
-                val result=engine.generate(prepared,p.toEngine(),started) { chunk -> _streaming.value+=chunk }
+                _generationStage.value="正在读取提示词…"
+                val result=engine.generate(prepared,p.toEngine(),started, { _generationStage.value=it }) { _streaming.value=it }
                 if(result.text.isNotEmpty()) append(session.id,"assistant",result.text)
+                _generating.value=false; _streaming.value=""
                 persist()
             } finally {
                 GenerationService.stop(appContext); _streaming.value=""; _generating.value=false

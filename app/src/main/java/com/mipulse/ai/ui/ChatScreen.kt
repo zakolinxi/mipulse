@@ -11,12 +11,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import com.mipulse.ai.ui.markdown.MarkdownPreview
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,8 +49,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +62,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mipulse.ai.data.StoredMsg
@@ -61,7 +77,7 @@ import com.mipulse.ai.ui.theme.TextPri
 import com.mipulse.ai.ui.theme.TextSec
 
 @Composable
-fun ChatScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
+fun ChatScreen(vm: AppViewModel, imeVisible: Boolean, onOpenModels: () -> Unit) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val currentId by vm.currentId.collectAsStateWithLifecycle()
     val streaming by vm.streaming.collectAsStateWithLifecycle()
@@ -69,16 +85,16 @@ fun ChatScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
     val planInfo by vm.planInfo.collectAsStateWithLifecycle()
     val engineState by vm.engine.state.collectAsStateWithLifecycle()
     val stats by vm.engine.lastStats.collectAsStateWithLifecycle()
-    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val phase by vm.generationStage.collectAsStateWithLifecycle()
 
     val session = sessions.firstOrNull { it.id == currentId } ?: sessions.firstOrNull()
-    val listState = rememberLazyListState()
-    var input by remember { mutableStateOf("") }
-
-    val msgs = session?.msgs ?: emptyList()
-    LaunchedEffect(msgs.size, streaming) {
-        if (msgs.isNotEmpty()) runCatching { listState.animateScrollToItem(msgs.size) }
-    }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    var input by rememberSaveable(currentId) { mutableStateOf("") }
+    var focused by remember { mutableStateOf(false) }
+    var details by rememberSaveable { mutableStateOf(false) }
+    val msgs = session?.msgs.orEmpty()
+    var jumpRequest by remember(currentId) { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
 
@@ -91,29 +107,18 @@ fun ChatScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
                 else -> "未加载模型"
             },
             ready = engineState is EngineState.Ready,
+            showDetailsAction = !imeVisible && !focused && (planInfo != null || stats != null),
+            details = details, onDetails = { details = !details },
             onNew = { vm.newSession() },
             sessions = sessions.map { it.id to it.title },
             currentId = currentId,
             onPick = { vm.switchTo(it) }
         )
 
-        if (!(engineState is EngineState.Ready) && msgs.isEmpty()) {
-            EmptyState(onOpenModels = onOpenModels)
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp, 8.dp, 14.dp, 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(msgs) { m -> Bubble(m.role, m.content) }
-                if (generating) {
-                    item { Bubble("assistant", streaming, streaming = true) }
-                }
-            }
-        }
+        if (engineState !is EngineState.Ready && msgs.isEmpty()) Box(Modifier.weight(1f)) { EmptyState(onOpenModels) }
+        else ChatTimeline(Modifier.weight(1f),currentId,msgs,generating,streaming,phase,jumpRequest)
 
-        if (planInfo != null) {
+        if (details && !imeVisible && !focused && planInfo != null) {
             PlanStrip(
                 intent = planInfo!!.intent,
                 strategies = planInfo!!.strategies,
@@ -124,7 +129,7 @@ fun ChatScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
             )
         }
 
-        stats?.let {
+        if(details && !imeVisible && !focused) stats?.let {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -140,10 +145,11 @@ fun ChatScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
             value = input,
             onChange = { input = it },
             generating = generating,
-            jsonMode = prefs.jsonMode,
+            onFocus = { focused=it },
             enabled = engineState is EngineState.Ready,
             onSend = {
                 val t = input
+                focus.clearFocus(); keyboard?.hide(); jumpRequest++
                 vm.send(t) { if(input==t) input="" }
             },
             onStop = { vm.stop() }
@@ -152,10 +158,56 @@ fun ChatScreen(vm: AppViewModel, onOpenModels: () -> Unit) {
 }
 
 @Composable
+internal fun ChatTimeline(modifier: Modifier, currentId: String?, msgs: List<StoredMsg>, generating: Boolean,
+                          streaming: String, phase: String, jumpRequest: Int) {
+    val listState = androidx.compose.runtime.key(currentId) { rememberLazyListState() }
+    var follow by remember(currentId) { mutableStateOf(true) }
+    var tailHeight by remember(currentId) { mutableIntStateOf(0) }
+    var viewport by remember { mutableIntStateOf(0) }
+    LaunchedEffect(jumpRequest) { follow=true }
+    val sentinel = msgs.size + if (generating) 1 else 0
+    val scrollIntent = remember(currentId) { object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (source == NestedScrollSource.UserInput && available.y > 0 && listState.canScrollBackward) follow = false
+            return Offset.Zero
+        }
+    } }
+    LaunchedEffect(listState, currentId) {
+        snapshotFlow { listState.canScrollForward to listState.isScrollInProgress }.collect { (more, moving) ->
+            if (!more && !moving) follow = true
+        }
+    }
+    // Anchor the END sentinel, not the beginning of a tall streaming bubble.
+    // Only re-anchor when layout changes; never restart an animation on each token.
+    LaunchedEffect(follow, currentId, sentinel, tailHeight, viewport) {
+        if (follow && (msgs.isNotEmpty() || generating)) listState.scrollToItem(sentinel)
+    }
+
+    Box(modifier.fillMaxWidth().onSizeChanged { viewport=it.height }) {
+        LazyColumn(
+            state=listState, modifier=Modifier.fillMaxSize().nestedScroll(scrollIntent),
+            contentPadding=androidx.compose.foundation.layout.PaddingValues(12.dp,6.dp),
+            verticalArrangement=Arrangement.spacedBy(8.dp)
+        ) {
+            itemsIndexed(msgs, key={ i,m -> "$currentId:$i:${m.role}" }) { i,m ->
+                Bubble(m.role,m.content,modifier=if (!generating && i==msgs.lastIndex) Modifier.onSizeChanged { tailHeight=it.height } else Modifier)
+            }
+            if (generating) item(key="$currentId:${msgs.size}:assistant") {
+                Bubble("assistant",streaming,phase=phase,modifier=Modifier.onSizeChanged { tailHeight=it.height })
+            }
+            item(key="tail:$currentId") { Spacer(Modifier.height(1.dp)) }
+        }
+        if (!follow) Text("↓ 回到最新", Modifier.align(Alignment.BottomEnd).padding(8.dp)
+            .clip(RoundedCornerShape(16.dp)).background(Surface1).clickable { follow=true }.padding(8.dp), color=Blue)
+    }
+}
+
+@Composable
 private fun HeaderBar(
     title: String,
     subtitle: String,
     ready: Boolean,
+    showDetailsAction: Boolean, details: Boolean, onDetails: () -> Unit,
     onNew: () -> Unit,
     sessions: List<Pair<String, String>>,
     currentId: String?,
@@ -171,16 +223,17 @@ private fun HeaderBar(
                             .background(if (ready) Mint else Accent)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(title, style = MaterialTheme.typography.titleLarge, color = TextPri)
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines=1, overflow=TextOverflow.Ellipsis, color = TextPri)
                 }
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSec, maxLines = 1)
             }
+            if (showDetailsAction) Text(if(details) "收起状态" else "状态", Modifier.clickable(onClick=onDetails).padding(6.dp),color=Blue)
             IconButton(onClick = onNew) {
                 Icon(Icons.Filled.Add, contentDescription = "新对话", tint = Accent)
             }
         }
         if (expanded) {
-            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max=160.dp).verticalScroll(rememberScrollState()).padding(top=8.dp)) {
                 sessions.forEach { (id, t) ->
                     Row(
                         Modifier.fillMaxWidth()
@@ -200,30 +253,24 @@ private fun HeaderBar(
 }
 
 @Composable
-private fun Bubble(role: String, text: String, streaming: Boolean = false) {
-    val isUser = role == "user"
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
-    ) {
-        Column(
-            Modifier
-                .width(if (isUser) 300.dp else 340.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (isUser) Accent.copy(alpha = 0.16f) else Surface2)
-                .padding(12.dp)
-        ) {
-            Text(
-                if (isUser) "我" else "助手",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isUser) Accent else Blue
-            )
+internal fun Bubble(role: String, text: String, phase: String? = null, modifier: Modifier = Modifier) {
+    val user=role=="user"
+    var source by rememberSaveable { mutableStateOf(false) }
+    Row(modifier.fillMaxWidth(),horizontalArrangement=if(user) Arrangement.End else Arrangement.Start) {
+        Column(Modifier.fillMaxWidth(if(user) .86f else 1f).clip(RoundedCornerShape(14.dp))
+            .background(if(user) Accent.copy(alpha=.16f) else Surface2).padding(10.dp)) {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                Text(if(user) "我" else "助手",style=MaterialTheme.typography.labelSmall,color=if(user) Accent else Blue)
+                if (!user && text.isNotEmpty()) Text(if(source) "预览" else "源码",
+                    Modifier.clickable { source=!source }.padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=TextSec)
+            }
             Spacer(Modifier.height(3.dp))
-            Text(
-                if (text.isEmpty() && streaming) "…" else text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = TextPri
-            )
+            if(text.isBlank() && phase!=null) Text(phase,color=TextSec,style=MaterialTheme.typography.bodySmall)
+            else SelectionContainer {
+                if (user || source) Text(text,style=MaterialTheme.typography.bodyLarge,color=TextPri,
+                    fontFamily=if(source) FontFamily.Monospace else null)
+                else MarkdownPreview(text)
+            }
         }
     }
 }
@@ -257,53 +304,24 @@ private fun PlanStrip(
 }
 
 @Composable
-private fun InputBar(
-    value: String,
-    onChange: (String) -> Unit,
-    generating: Boolean,
-    jsonMode: Boolean,
-    enabled: Boolean,
-    onSend: () -> Unit,
-    onStop: () -> Unit
+internal fun InputBar(
+    value: String, onChange: (String) -> Unit, generating: Boolean, onFocus: (Boolean)->Unit,
+    enabled: Boolean, onSend: () -> Unit, onStop: () -> Unit
 ) {
-    Row(
-        Modifier.fillMaxWidth().background(Surface1).imePadding().padding(10.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = onChange,
-            modifier = Modifier.weight(1f),
-            placeholder = { Text(if (enabled) "输入消息…" else "先加载模型", color = TextSec) },
-            maxLines = 5,
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Text,
-                imeAction = ImeAction.Default
-            ),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Accent,
-                unfocusedBorderColor = Line,
-                focusedContainerColor = Surface2,
-                unfocusedContainerColor = Surface2,
-                focusedTextColor = TextPri,
-                unfocusedTextColor = TextPri
-            )
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(
-            Modifier
-                .size(50.dp)
-                .clip(CircleShape)
-                .background(if (generating) Surface2 else Accent)
-                .clickable { if (generating) onStop() else onSend() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = if (generating) Icons.Filled.Stop else Icons.Filled.ArrowUpward,
-                contentDescription = if (generating) "停止" else "发送",
-                tint = if (generating) TextSec else Color(0xFF2B1300)
-            )
+    val canSend=enabled && !generating && value.isNotBlank()
+    Row(Modifier.fillMaxWidth().background(Surface1).padding(horizontal=8.dp,vertical=4.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        BasicTextField(value=value, onValueChange=onChange, modifier=Modifier.weight(1f).onFocusChanged { onFocus(it.isFocused) },
+            maxLines=2, textStyle=MaterialTheme.typography.bodyLarge.copy(color=TextPri), cursorBrush=SolidColor(Accent),
+            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send), keyboardActions=KeyboardActions(onSend={ if(canSend) onSend() }),
+            decorationBox={ inner -> Box(Modifier.fillMaxWidth().heightIn(min=40.dp).clip(RoundedCornerShape(12.dp))
+                .background(Surface2).padding(horizontal=10.dp,vertical=5.dp),contentAlignment=Alignment.CenterStart) {
+                if (value.isEmpty()) Text(if(enabled) "输入消息…" else "先加载模型",color=TextSec)
+                inner()
+            } })
+        IconButton(onClick={ if(generating) onStop() else onSend() },enabled=generating||canSend) {
+            Icon(if(generating) Icons.Filled.Stop else Icons.Filled.ArrowUpward,
+                contentDescription=if(generating) "停止" else "发送", tint=if(generating||canSend) Accent else TextSec)
         }
     }
 }

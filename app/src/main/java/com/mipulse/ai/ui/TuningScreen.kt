@@ -1,5 +1,7 @@
 package com.mipulse.ai.ui
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -69,8 +71,15 @@ fun TuningScreen(vm: AppViewModel) {
 
         item {
             SectionCard("上下文与线程", "改完需要「应用并重载」才生效") {
-                SliderRow("上下文长度 n_ctx", p.nCtx, 2048..8192, 1024, " tok") {
-                    vm.updatePrefs { s -> s.copy(nCtx = it) }
+                TokenChoices("上下文窗口", p.nCtx, com.mipulse.ai.engine.ContextCapacity.presets) { n ->
+                    vm.updatePrefs { it.copy(nCtx=n) }
+                }
+                val state by vm.engine.state.collectAsStateWithLifecycle()
+                (state as? com.mipulse.ai.engine.EngineState.Ready)?.let { ready ->
+                    Text("生效 ${ready.nCtx} / 上次请求 ${ready.requestedCtx} token · ${ready.limit}",
+                        style=MaterialTheme.typography.bodySmall, color=TextSec)
+                    if (p.nCtx != ready.requestedCtx) Text("新窗口尚未应用 · 点此重载",
+                        Modifier.clickable { vm.reloadModelWithCurrentSettings() }.padding(6.dp), color=Accent)
                 }
                 SliderRow("decode 线程（单 token）", p.threads, 2..8, 1, " 核") {
                     vm.updatePrefs { s -> s.copy(threads = it) }
@@ -97,8 +106,8 @@ fun TuningScreen(vm: AppViewModel) {
                     if (p.fixedBudget) "当前：永远给 ${p.outputCap} 上限" else "当前：按意图自动给预算",
                     p.fixedBudget
                 ) { v -> vm.updatePrefs { s -> s.copy(fixedBudget = v) } }
-                SliderRow("输出上限", p.outputCap, 64..2048, 64, " tok") {
-                    vm.updatePrefs { s -> s.copy(outputCap = it) }
+                TokenChoices("单次输出上限", p.outputCap, listOf(64,128,256,512,1024,2048,4096,8192)) { cap ->
+                    vm.updatePrefs { it.copy(outputCap=cap) }
                 }
                 SliderRow("温度 ×100", (p.temperature * 100).toInt(), 10..120, 5) {
                     vm.updatePrefs { s -> s.copy(temperature = it / 100f) }
@@ -160,6 +169,20 @@ fun TuningScreen(vm: AppViewModel) {
                     "修改系统提示会打断前缀缓存，下一轮会重新预填充一次。",
                     style = MaterialTheme.typography.bodySmall, color = TextSec
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TokenChoices(label: String, value: Int, options: List<Int>, onPick: (Int)->Unit) {
+    Text("$label：$value token",style=MaterialTheme.typography.bodyMedium,color=TextPri)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        (options + value).distinct().sorted().forEach { n ->
+            val selected=n==value
+            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(if(selected) Accent else Surface1)
+                .clickable { onPick(n) }.padding(horizontal=12.dp,vertical=8.dp)) {
+                Text(if(n>=1024 && n%1024==0) "${n/1024}K" else "$n", color=if(selected) Color.Black else TextPri)
             }
         }
     }

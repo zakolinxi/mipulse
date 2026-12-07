@@ -27,6 +27,7 @@ object LlamaBridge {
     external fun nativeLoadModel(path: String, nGpuLayers: Int, useMmap: Boolean, useMlock: Boolean): Long
     external fun nativeFreeModel(h: Long)
     external fun nativeModelDesc(h: Long): String
+    external fun nativeModelBytes(h: Long): Long
     external fun nativeModelCtxTrain(h: Long): Int
     external fun nativeModelLayers(h: Long): Int
 
@@ -40,6 +41,7 @@ object LlamaBridge {
     external fun nativeKvBytesPerToken(model: Long, q8: Boolean): Long
     external fun nativeCancel(s: Long)
     external fun nativeResetSession(s: Long)
+    external fun nativeSessionCapacity(s: Long): Int
     external fun nativeCachedTokens(s: Long): Int
 
     external fun nativeTokenize(s: Long, text: String, addSpecial: Boolean): IntArray

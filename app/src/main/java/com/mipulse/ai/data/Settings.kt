@@ -86,6 +86,14 @@ class SettingsStore(private val context: Context) {
 
     val flow: Flow<Prefs> = context.ds.data.map(::decode)
 
+    suspend fun initializeDeviceDefaults(ctx: Int, threads: Int, batch: Int) {
+        context.ds.edit { p ->
+            if (p[K.nCtx] == null) p[K.nCtx] = ctx
+            if (p[K.threads] == null) p[K.threads] = threads
+            if (p[K.batchThreads] == null) p[K.batchThreads] = batch
+        }
+    }
+
     suspend fun current(): Prefs = flow.first()
 
     suspend fun update(transform: (Prefs) -> Prefs) {

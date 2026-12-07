@@ -71,7 +71,7 @@ fun DiagScreen(vm: AppViewModel) {
                 Text(vm.engine.backendInfo, style = MaterialTheme.typography.bodySmall, color = TextSec)
                 Text(
                     when (val s = engineState) {
-                        is EngineState.Ready -> "已加载：${s.desc}｜ctx ${s.nCtx}｜线程 ${s.threads}"
+                        is EngineState.Ready -> "已加载：${s.desc}｜可用 ${s.nCtx} / 请求 ${s.requestedCtx} tok｜训练上限 ${s.trainCtx}｜${s.limit}｜线程 ${s.threads}"
                         is EngineState.Error -> "错误：${s.msg}"
                         is EngineState.Loading -> s.msg
                         else -> "空闲"
