@@ -1,0 +1,3 @@
+-keep class com.mipulse.ai.engine.** { *; }
+-keepclassmembers class * implements com.mipulse.ai.engine.TokenSink { *; }
+-keepclasseswithmembernames class * { native <methods>; }

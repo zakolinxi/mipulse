@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">澎湃智聊</string>
+    <string name="tab_chat">对话</string>
+    <string name="tab_models">模型</string>
+    <string name="tab_tuning">调优</string>
+    <string name="tab_diag">诊断</string>
+    <string name="input_hint">输入消息…</string>
+    <string name="send">发送</string>
+    <string name="stop">停止</string>
+</resources>
